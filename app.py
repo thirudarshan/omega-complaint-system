@@ -37,7 +37,21 @@ div[data-testid="stMetric"] { background:white; border:1px solid #e5ebf5; paddin
 div[data-testid="stMetricLabel"] { color:#71809a; font-weight:650; }
 div[data-testid="stMetricValue"] { color:#17294b; font-weight:800; }
 div[data-testid="stForm"] { background:white; border:1px solid #e5ebf5; border-radius:18px; padding:22px; box-shadow:0 8px 24px rgba(28,54,96,.05); }
-.stTextInput input, .stTextArea textarea, .stSelectbox div[data-baseweb="select"] > div { border-radius:10px; }
+ .stTextInput input, .stTextArea textarea, .stSelectbox div[data-baseweb="select"] > div { border-radius:10px; }
+[data-testid="stTextInput"] input,
+[data-testid="stTextArea"] textarea {
+    color:#17233d !important;
+    -webkit-text-fill-color:#17233d !important;
+    background-color:#ffffff !important;
+    caret-color:#17233d !important;
+    opacity:1 !important;
+}
+[data-testid="stTextInput"] input::placeholder,
+[data-testid="stTextArea"] textarea::placeholder {
+    color:#7b8799 !important;
+    -webkit-text-fill-color:#7b8799 !important;
+    opacity:1 !important;
+}
 .stButton button, .stFormSubmitButton button { border-radius:10px; font-weight:750; padding:.58rem 1rem; }
 div[data-testid="stAlert"] { border-radius:12px; }
 .footer { color:#8793a8; text-align:center; font-size:.82rem; padding:22px 0 0 0; }
@@ -53,11 +67,11 @@ div[data-testid="stAlert"] { border-radius:12px; }
 # -------------------------------------------------------------------
 DEMO_USERS = {
     "admin": {
-        "email": "admin@omega.com",
+        "email": "admin@gmail.com",
         "password": "Admin@123",
     },
     "student": {
-        "email": "student@omega.com",
+        "email": "student@gmail.com",
         "password": "Student@123",
     },
 }
@@ -104,20 +118,29 @@ if not st.session_state.authenticated:
                 horizontal=True,
             )
             with st.form("login_form"):
-                login_email = st.text_input("Email address", placeholder="Enter your registered email")
+                login_email = st.text_input(
+                    "Email address or username",
+                    placeholder="Student: enter email · Admin: enter email or admin",
+                )
                 login_password = st.text_input("Password", type="password", placeholder="Enter your password")
                 login_submit = st.form_submit_button("Login", type="primary", use_container_width=True)
 
             if login_submit:
                 role_key = login_role.lower()
                 account = LOGIN_USERS[role_key]
+                login_identifier = login_email.strip().lower()
                 email_matches = hmac.compare_digest(
-                    login_email.strip().lower(), account["email"].strip().lower()
+                    login_identifier, account["email"].strip().lower()
+                )
+                # Admin can sign in with either the email address or the username "admin".
+                username_matches = (
+                    role_key == "admin"
+                    and hmac.compare_digest(login_identifier, "admin")
                 )
                 password_matches = hmac.compare_digest(
                     login_password, account["password"]
                 )
-                if email_matches and password_matches:
+                if (email_matches or username_matches) and password_matches:
                     st.session_state.authenticated = True
                     st.session_state.user_role = role_key
                     st.session_state.user_email = login_email.strip().lower()
@@ -125,10 +148,10 @@ if not st.session_state.authenticated:
                 else:
                     st.error("Invalid email or password. Please try again.")
 
-            st.caption("Demo accounts are listed below. Change them before deploying this app.")
+            st.caption("Demo accounts are listed below. Change them before public use.")
             st.code(
-                "Admin: admin@omega.com / Admin@123\\n"
-                "Student: student@omega.com / Student@123"
+                "Admin: admin or admin@gmail.com / Admin@123\\n"
+                "Student: student@gmail.com / Student@123"
             )
     st.stop()
 
@@ -175,8 +198,9 @@ if page == "Submit Complaint":
             email_id = st.text_input(
                 "Email ID *",
                 value=st.session_state.user_email,
-                disabled=True,
-                help="Your signed-in student email address.",
+                key="student_contact_email",
+                help="You can edit this email address. We will attach it to your complaint.",
+                placeholder="Enter an email address where the campus team can contact you",
             )
             department = st.selectbox("Department", ["Select", "CSE", "IT", "ECE", "EEE", "AIDS", "Mechanical", "Civil", "Arts & Science", "Other"])
         with right:
@@ -235,6 +259,9 @@ elif page == "Track Complaint":
 elif page == "Admin Dashboard":
     st.markdown('<div class="section-title">📊 Admin dashboard</div><div class="section-sub">Review incoming complaints, monitor progress and update resolution status.</div>', unsafe_allow_html=True)
     # This page is only included in the navigation for authenticated admins.
+    st.caption("Refresh this dashboard to load complaints submitted in another browser session.")
+    if st.button("🔄 Refresh complaints", type="secondary", key="refresh_complaints"):
+        st.rerun()
 
     records = get_all_complaints()
     df = pd.DataFrame(records)
@@ -263,7 +290,7 @@ elif page == "Admin Dashboard":
         st.markdown('<div class="section-title">All complaints</div>', unsafe_allow_html=True)
         f1, f2 = st.columns(2)
         with f1:
-            category_filter = st.selectbox("Filter by category", ["All"] + sorted(df["category"].unique().tolist()))
+            category_filter = st.selectbox("Filter by category", ["All"] + sorted(df["category"].dropna().unique().tolist()))
         with f2:
             status_filter = st.selectbox("Filter by status", ["All", "Pending", "In Progress", "Resolved"])
         filtered = df.copy()
@@ -271,20 +298,92 @@ elif page == "Admin Dashboard":
             filtered = filtered[filtered["category"] == category_filter]
         if status_filter != "All":
             filtered = filtered[filtered["status"] == status_filter]
-        display_cols = [col for col in ["ticket_id", "student_name", "category", "priority", "status", "location", "created_at"] if col in filtered.columns]
-        st.dataframe(filtered[display_cols], use_container_width=True, hide_index=True)
+
+        # Include the actual complaint text and the student's contact email in the overview.
+        display_cols = [
+            col for col in [
+                "ticket_id", "student_name", "student_id", "department", "category",
+                "priority", "status", "location", "complaint", "created_at"
+            ] if col in filtered.columns
+        ]
+        display_df = filtered[display_cols].rename(columns={
+            "ticket_id": "Ticket ID",
+            "student_name": "Student name",
+            "student_id": "Student email",
+            "department": "Department",
+            "category": "Category",
+            "priority": "Priority",
+            "status": "Status",
+            "location": "Location",
+            "complaint": "Complaint description",
+            "created_at": "Submitted at",
+        })
+        column_config = {}
+        if "Complaint description" in display_df.columns:
+            column_config["Complaint description"] = st.column_config.TextColumn(
+                "Complaint description", width="large", help="Full complaint text submitted by the student"
+            )
+        if "Student email" in display_df.columns:
+            column_config["Student email"] = st.column_config.TextColumn(
+                "Student email", width="medium"
+            )
+        st.dataframe(
+            display_df,
+            use_container_width=True,
+            hide_index=True,
+            column_config=column_config,
+        )
+
+        # A dedicated details panel makes the full complaint easy for admins to read.
+        if not filtered.empty:
+            st.markdown('<div class="section-title">Complaint details</div>', unsafe_allow_html=True)
+            filtered_ids = filtered["ticket_id"].tolist()
+            detail_ticket_id = st.selectbox(
+                "Choose a complaint to read in full",
+                filtered_ids,
+                key="admin_detail_ticket",
+            )
+            detail = get_complaint(detail_ticket_id)
+            if detail:
+                with st.container(border=True):
+                    detail_left, detail_right = st.columns(2)
+                    with detail_left:
+                        st.write(f"**Ticket ID:** {detail.get('ticket_id', '—')}")
+                        st.write(f"**Student:** {detail.get('student_name', '—')}")
+                        st.write(f"**Student email:** {detail.get('student_id', '—')}")
+                        st.write(f"**Department:** {detail.get('department') or '—'}")
+                    with detail_right:
+                        st.write(f"**Category:** {detail.get('category', '—')}")
+                        st.write(f"**Priority:** {detail.get('priority', '—')}")
+                        st.write(f"**Location:** {detail.get('location') or '—'}")
+                        st.write(f"**Submitted:** {detail.get('created_at', '—')}")
+                    st.markdown("**Student complaint**")
+                    st.text_area(
+                        "Full complaint description",
+                        value=detail.get("complaint", ""),
+                        height=130,
+                        disabled=True,
+                        key=f"admin_complaint_view_{detail_ticket_id}",
+                        label_visibility="collapsed",
+                    )
+                    if detail.get("admin_note"):
+                        st.info(f"Admin update: {detail['admin_note']}")
 
         st.markdown('<div class="section-title">Update complaint status</div>', unsafe_allow_html=True)
         ids = df["ticket_id"].tolist()
         selected_id = st.selectbox("Select ticket", ids)
         selected = get_complaint(selected_id)
-        with st.form("update_form"):
-            new_status = st.selectbox("New status", ["Pending", "In Progress", "Resolved"], index=["Pending", "In Progress", "Resolved"].index(selected["status"]))
-            note = st.text_input("Admin update / note", value=selected["admin_note"] or "", placeholder="Add an update for the student")
-            save = st.form_submit_button("Save status update", type="primary", use_container_width=True)
-        if save:
-            update_status(selected_id, new_status, note.strip())
-            st.success(f"{selected_id} updated successfully.")
-            st.rerun()
+        if selected:
+            with st.form("update_form"):
+                status_options = ["Pending", "In Progress", "Resolved"]
+                current_status = selected.get("status", "Pending")
+                status_index = status_options.index(current_status) if current_status in status_options else 0
+                new_status = st.selectbox("New status", status_options, index=status_index)
+                note = st.text_input("Admin update / note", value=selected.get("admin_note") or "", placeholder="Add an update for the student")
+                save = st.form_submit_button("Save status update", type="primary", use_container_width=True)
+            if save:
+                update_status(selected_id, new_status, note.strip())
+                st.success(f"{selected_id} updated successfully.")
+                st.rerun()
 
 st.markdown('<div class="footer">Built with care by Team OMEGA · PS18 — Complaint Classification System</div>', unsafe_allow_html=True)
